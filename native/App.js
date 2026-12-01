@@ -72,11 +72,19 @@ function Shell() {
 
   const send = useCallback((msg) => { try { web.current && web.current.postMessage(JSON.stringify(msg)); } catch (e) {} }, []);
 
+  const failedRef = useRef(false); const readyRef = useRef(false);
   useEffect(() => {
     const sub = Notifications.addNotificationResponseReceivedListener(() => { send({ type: 'notificationOpened' }); });
-    const app = AppState.addEventListener('change', (s) => { if (s === 'active') send({ type: 'resume' }); });
-    return () => { sub.remove(); app.remove(); };
+    const app = AppState.addEventListener('change', (s) => { if (s === 'active') { send({ type: 'resume' }); if (failedRef.current) { setFailed(false); web.current && web.current.reload(); } } });
+    // L'écran de lancement natif ne reste jamais plus de 6 s, quoi qu'il arrive à la page : on voit ce que la page affiche (ou son écran de diagnostic).
+    const t1 = setTimeout(() => { SplashScreen.hideAsync().catch(() => {}); }, 6000);
+    // Page qui ne signale jamais qu'elle est prête (chargement coupé, script bloqué) : écran d'erreur avec réessai, plutôt qu'un noir sans fin.
+    const t2 = setTimeout(() => { if (!readyRef.current) setFailed(true); }, 25000);
+    return () => { sub.remove(); app.remove(); clearTimeout(t1); clearTimeout(t2); };
   }, [send]);
+  useEffect(() => { readyRef.current = ready; }, [ready]);
+  // Chargement raté : réessai automatique toutes les 6 s tant que l'écran d'erreur est affiché.
+  useEffect(() => { failedRef.current = failed; if (!failed) return; const t = setInterval(() => { setFailed(false); web.current && web.current.reload(); }, 6000); return () => clearInterval(t); }, [failed]);
 
   const onMessage = useCallback(async (e) => {
     let m; try { m = JSON.parse(e.nativeEvent.data); } catch (x) { return; }
@@ -173,7 +181,7 @@ function Shell() {
         <StatusBar style={scheme === 'dark' ? 'light' : 'dark'} translucent backgroundColor="transparent" />
         {failed ? (
           <View style={[styles.center, { backgroundColor: bg }]}>
-            <Text style={[styles.err, { color: scheme === 'dark' ? '#F2F4F6' : '#0F1216' }]}>Rituel n'arrive pas à se charger.{'\n'}Ouvre l'app une première fois avec du réseau, ensuite elle fonctionne hors ligne.</Text>
+            <Text style={[styles.err, { color: scheme === 'dark' ? '#F2F4F6' : '#0F1216' }]}>Rituel n'arrive pas à se charger.{'\n'}Vérifie le réseau : l'app réessaie toute seule. Une fois ouverte une première fois connectée, elle fonctionne ensuite sans réseau.</Text>
             <Pressable onPress={() => { setFailed(false); web.current && web.current.reload(); }} style={styles.btn}><Text style={styles.btnT}>Réessayer</Text></Pressable>
           </View>
         ) : null}

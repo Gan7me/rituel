@@ -2,7 +2,7 @@
   "expo": {
     "name": "Rituel",
     "slug": "rituel",
-    "version": "3.49.0",
+    "version": "3.53.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "scheme": "rituel",
@@ -10,7 +10,7 @@
     "backgroundColor": "#0F1216",
     "ios": {
       "bundleIdentifier": "fr.rituel.app",
-      "buildNumber": "1",
+      "buildNumber": "3",
       "supportsTablet": false,
       "infoPlist": {
         "CFBundleDisplayName": "Rituel",
@@ -33,7 +33,7 @@
     },
     "android": {
       "package": "fr.rituel.app",
-      "versionCode": 1,
+      "versionCode": 3,
       "adaptiveIcon": {
         "backgroundColor": "#0F1216",
         "foregroundImage": "./assets/adaptive-foreground.png",

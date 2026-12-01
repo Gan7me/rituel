@@ -1303,7 +1303,7 @@ async function showDemo(ex){
   if(!ex) return; const id=demoId(ex);
   const yt='https://www.youtube.com/results?search_query='+encodeURIComponent((ex.name||'')+' '+(ex.machine||'').split('·')[0]+' exécution');
   // trois onglets, trois à quatre points chacun : le texte long reste lisible sans être imposé
-  const pts=t=>String(t||'').split(/(?<=[.!?])\s+/).map(x=>x.trim()).filter(Boolean).slice(0,4).map(x=>x.charAt(0).toUpperCase()+x.slice(1));
+  const pts=t=>String(t||'').replace(/([.!?])\s+/g,'$1\u0001').split('\u0001').map(x=>x.trim()).filter(Boolean).slice(0,4).map(x=>x.charAt(0).toUpperCase()+x.slice(1));
   const tab=(k,t,on)=>{ const L=pts(t); return L.length?`<ul class="pts" data-tab="${k}" ${on?'':'hidden'}>${L.map((x,i)=>`<li><i>${i+1}</i>${esc(x)}</li>`).join('')}</ul>`:''; };
   const tabs=[['exec','Exécution',ex.exec],['why','Pourquoi',ex.why],['target','Cible',ex.target]].filter(x=>x[2]);
   const first=tabs.length?tabs[0][0]:null;
@@ -1836,6 +1836,8 @@ async function boot(){
   else if(hadUser) showSplash(); else showGate();
   initFirebase();
   bootSplashDone();
+  // Firebase sans réponse (session expirée, réseau bloqué) : l'écran d'attente ne reste jamais plus de 10 s, on passe à la connexion.
+  setTimeout(()=>{ if(!USER&&!PROGRAM_LOADED&&document.querySelector('.splash')){ logErr('boot',new Error('auth sans réponse après 10 s')); showGate(); } },10000);
   if('serviceWorker' in navigator){
     // Mise à jour automatique : quand un nouveau service worker prend la main, on recharge (sauf chrono en cours, on attend la fin de la séance).
     let refreshing=false;
