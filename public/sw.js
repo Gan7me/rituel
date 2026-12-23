@@ -1,11 +1,13 @@
 /* Service worker — app shell en cache, fonctionnement hors ligne complet.
    Incrémente VERSION à chaque déploiement pour forcer la mise à jour. */
-const VERSION = 'rituel-v3.53.0';
+const VERSION = 'rituel-v3.58.0';
 const SHELL = [
   './',
   './index.html',
   './styles.css',
   './muscles.js',
+  './body.js',
+  './methods.js',
   './demo/index.json',
   './app.js',
   './config.js',

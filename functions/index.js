@@ -314,7 +314,10 @@ exports.adminStats = onCall({ region: 'europe-west1', enforceAppCheck: ENFORCE_A
   const since = isoDaysAgo(7); const sinceMs = Date.now() - 7 * 86400000; const month = parisISO().slice(0, 7);
   const users = await db.collection('users').listDocuments();
   let withProgram = 0, sessions7 = 0, costMonth = 0, calls = 0, premium = 0; const perUser = [];
-  const M = { accounts: 0, activated: 0, c7: 0, r7: 0, c30: 0, r30: 0 };
+  const M = { accounts: 0, activated: 0, c7: 0, r7: 0, c30: 0, r30: 0, c28: 0, r28: 0, activeWeeks: 0, sessionsActiveWeeks: 0, testUsers: 0, testGain: 0 };
+  // séries hebdomadaires sur 12 semaines (dossier de candidature) : comptes actifs, séances terminées, nouveaux comptes
+  const since90 = isoDaysAgo(91); const weekKey = iso => { const d = new Date(iso + 'T12:00:00Z'); const day = (d.getUTCDay() + 6) % 7; d.setUTCDate(d.getUTCDate() - day); return d.toISOString().slice(0, 10); };
+  const weeks = {}; for (let k = 12; k >= 0; k--) weeks[weekKey(isoDaysAgo(k * 7))] = { week: weekKey(isoDaysAgo(k * 7)), active: 0, sessions: 0, signups: 0 };
   for (const u of users) {
     const [pg, us, pr, bl, lg] = await Promise.all([u.collection('meta').doc('program').get(), u.collection('meta').doc('usage').get(), u.collection('meta').doc('profile').get(), u.collection('meta').doc('billing').get(), u.collection('logs').where('date', '>=', since).get()]);
     const hasProg = pg.exists && !!pg.data().sessions; if (hasProg) withProgram++;
@@ -325,13 +328,20 @@ exports.adminStats = onCall({ region: 'europe-west1', enforceAppCheck: ENFORCE_A
     const bd = bl.exists ? bl.data() : {};
     // Mesure : activation (au moins une séance terminée), rétention J7 / J30 (activité après 7 / 30 jours, comptes assez anciens, hors admin)
     if (created && !ADMIN_EMAILS.includes(email.toLowerCase())) { const age = Date.now() - created; const lastAct = Math.max(usage.updatedAt || 0, ...lg.docs.map(d => new Date(d.data().date + 'T12:00:00Z').getTime())); const anyLog = (await u.collection('logs').limit(1).get()).size > 0;
-      M.accounts++; if (anyLog) M.activated++; if (age > 7 * 86400000) { M.c7++; if (lastAct >= created + 7 * 86400000) M.r7++; } if (age > 30 * 86400000) { M.c30++; if (lastAct >= created + 30 * 86400000) M.r30++; } }
+      M.accounts++; if (anyLog) M.activated++; if (age > 7 * 86400000) { M.c7++; if (lastAct >= created + 7 * 86400000) M.r7++; } if (age > 30 * 86400000) { M.c30++; if (lastAct >= created + 30 * 86400000) M.r30++; }
+      // rétention à 4 semaines (au moins une séance terminée entre J21 et J35), séances par semaine active, progression du test de référence
+      const lg90 = await u.collection('logs').where('date', '>=', since90).get(); const doneDates = lg90.docs.filter(d => isDone(d.data())).map(d => d.data().date);
+      if (age > 35 * 86400000) { M.c28++; if (doneDates.some(x => { const tt = new Date(x + 'T12:00:00Z').getTime(); return tt >= created + 21 * 86400000 && tt <= created + 35 * 86400000; })) M.r28++; }
+      const byW = {}; doneDates.forEach(x => { const w = weekKey(x); byW[w] = (byW[w] || 0) + 1; if (weeks[w]) weeks[w].sessions++; }); Object.keys(byW).forEach(w => { if (weeks[w]) weeks[w].active++; M.activeWeeks++; M.sessionsActiveWeeks += byW[w]; });
+      const ck = weekKey(new Date(created).toISOString().slice(0, 10)); if (weeks[ck]) weeks[ck].signups++;
+      const tests = (await u.collection('tests').orderBy('date').get()).docs.map(d => d.data()).filter(x => x && x.reps != null); if (tests.length >= 2 && tests[0].reps > 0) { M.testUsers++; M.testGain += (tests[tests.length - 1].reps - tests[0].reps) / tests[0].reps; } }
     perUser.push({ uid: u.id.slice(0, 6), uidFull: u.id, email, disabled, created, lastAt: usage.updatedAt || null, admin: ADMIN_EMAILS.includes(email.toLowerCase()), name: pr.exists ? (pr.data().name || '') : '', program: hasProg, generic: hasProg && !(pg.data() || {}).generatedAt, checks: hasProg ? ((pg.data() || {}).checks || null) : null, sessions7: n7, plan: ADMIN_EMAILS.includes(email.toLowerCase()) ? 'premium' : plan, source: bd.source || '', store: bd.store || '', expiresAt: bd.expiresAt || null, cost: usage.month === month ? Math.round((usage.costUsd || 0) * 100) / 100 : 0, lastMode: usage.lastMode || '' });
   }
   const errs = await db.collection('errors').where('t', '>=', sinceMs).orderBy('t', 'desc').limit(100).get();
   const errors = errs.docs.map(d => d.data()).map(e => ({ t: e.t, uid: String(e.uid || '').slice(0, 6), src: e.src, msg: String(e.msg || '').slice(0, 160), ver: e.ver }));
   const health = (await db.collection('system').doc('health').get()).data() || null;
   const bench = (await db.collection('system').doc('bench').get()).data() || null;
+  M.weekly = Object.values(weeks); M.sessionsPerActiveWeek = M.activeWeeks ? Math.round(10 * M.sessionsActiveWeeks / M.activeWeeks) / 10 : 0; M.testGainPct = M.testUsers ? Math.round(100 * M.testGain / M.testUsers) : null;
   return { metrics: M, bench, users: users.length, withProgram, premium, sessions7, calls, costMonth: Math.round(costMonth * 100) / 100, errors, health, perUser: perUser.sort((a, b) => b.sessions7 - a.sessions7).slice(0, 50) };
 });
 
@@ -552,10 +562,39 @@ function parseWishes(text) {
   });
   return { want: want.filter(id => !avoid.includes(id)), avoid };
 }
+// Composer : zones choisies par l'athlète (avec une qualité par zone) → séances de la semaine. Chaque zone revient au moins deux fois par semaine
+// quand le nombre de séances le permet ; l'emphase (premier emplacement) tourne d'une séance à l'autre.
+const ZONE_PAT = { pectoraux: ['hpush', 'hpush'], dos: ['vpull', 'hpull'], trapezes: ['carry', 'hpull'], epaules: ['vpush', 'latdelt', 'reardelt'], biceps: ['biceps'], triceps: ['triceps'], avant_bras: ['carry'], abdominaux: ['core', 'core'], lombaires: ['hinge'], fessiers: ['hinge', 'lunge'], quadriceps: ['squat', 'kneeext', 'lunge'], ischios: ['kneeflex', 'hinge'], mollets: ['calf'], hanches: ['flex', 'lunge'] };
+const ZONE_MUSCLES = { pectoraux: ['pectoraux'], dos: ['grand dorsal', 'haut du dos', 'rhomboïdes', 'dos', 'milieu du dos'], trapezes: ['trapèzes'], epaules: ['deltoïde', 'épaules', 'arrière d’épaule'], biceps: ['biceps', 'brachial'], triceps: ['triceps'], avant_bras: ['avant-bras', 'grip', 'poignets'], abdominaux: ['grand droit', 'obliques', 'abdominaux', 'gainage'], lombaires: ['lombaires', 'érecteurs', 'carré des lombes'], fessiers: ['fessiers', 'moyen fessier'], quadriceps: ['quadriceps'], ischios: ['ischio'], mollets: ['mollets'], hanches: ['hanche', 'fléchisseurs de hanche', 'adducteurs', 'abducteurs', 'rotateurs de hanche'] };
+const ZONE_GROUP = { pectoraux: 'haut', dos: 'haut', trapezes: 'haut', epaules: 'haut', biceps: 'haut', triceps: 'haut', avant_bras: 'haut', abdominaux: 'bas', lombaires: 'bas', fessiers: 'bas', quadriceps: 'bas', ischios: 'bas', mollets: 'bas', hanches: 'bas' };
+const QUAL_GOAL = { force: 'force', muscle: 'masse', seche: 'perte', endurance: 'perf', puissance: 'perf', souplesse: 'sante', mobilite: 'sante' };
+function composerTemplate(comp, n) {
+  if (!comp || !comp.zones || typeof comp.zones !== 'object') return null;
+  const zones = Object.keys(comp.zones).filter(z => ZONE_PAT[z]); if (!zones.length) return null;
+  const flexZones = zones.filter(z => ['souplesse', 'mobilite'].includes(comp.zones[z])); const work = zones.filter(z => !flexZones.includes(z));
+  const BIG_LOW = ['quadriceps', 'ischios', 'fessiers', 'hanches', 'lombaires'];
+  let up = work.filter(z => ZONE_GROUP[z] === 'haut'), low = work.filter(z => ZONE_GROUP[z] === 'bas');
+  if (low.length && !low.some(z => BIG_LOW.includes(z)) && up.length) { up = up.concat(low); low = []; } // mollets ou abdominaux seuls : pas une séance dédiée, ils s'ajoutent aux autres
+  let nLow = !low.length ? 0 : !up.length ? n : Math.max(1, Math.min(n - 1, Math.round(n * low.length / work.length)));
+  const kinds = []; for (let i = 0; i < n; i++) kinds.push(null); // alternance haut / bas
+  { let l = nLow, u = n - nLow; for (let i = 0; i < n; i++) { const pickLow = l > 0 && (u === 0 || (l * (n - nLow) >= u * nLow && i % 2 === 0) || u === 0); if (pickLow && l > 0) { kinds[i] = 'bas'; l--; } else if (u > 0) { kinds[i] = 'haut'; u--; } else { kinds[i] = 'bas'; l--; } } }
+  const template = [], zoneOf = []; const cnt = { haut: 0, bas: 0 }; const perEx = Math.max(4, Math.min(8, Number(comp.exercices) || 6));
+  kinds.forEach((kind, i) => {
+    const Z = (kind === 'bas' ? low : up).slice(); const off = cnt[kind]++; const rot = Z.length ? Z.slice(off % Z.length).concat(Z.slice(0, off % Z.length)) : [];
+    const pats = [], map = {}; let round = 0;
+    while (pats.length < perEx && round < 3) { let added = false; rot.forEach(z => { const pt = (ZONE_PAT[z] || [])[round]; if (pt && pats.length < perEx && !(pats.includes(pt) && !['hpush', 'hpull', 'core'].includes(pt))) { pats.push(pt); if (!map[pt]) map[pt] = { zone: z, q: comp.zones[z] }; added = true; } }); if (!added) break; round++; }
+    flexZones.forEach(z => { if (!pats.includes('flex')) { pats.push('flex'); map.flex = { zone: z, q: comp.zones[z] }; } });
+    const lead = rot[0]; const label = { pectoraux: 'Pectoraux', dos: 'Dos', trapezes: 'Trapèzes', epaules: 'Épaules', biceps: 'Biceps', triceps: 'Triceps', avant_bras: 'Avant-bras', abdominaux: 'Abdominaux', lombaires: 'Lombaires', fessiers: 'Fessiers', quadriceps: 'Quadriceps', ischios: 'Ischios', mollets: 'Mollets', hanches: 'Hanches' };
+    const second = rot[1] && label[rot[1]] ? ' · ' + label[rot[1]] : '';
+    template.push([(kind === 'bas' ? 'Bas du corps' : 'Haut du corps') + ' ' + 'ABCDEF'[off] + ' — ' + (label[lead] || '') + second, pats]); zoneOf.push(map);
+  });
+  return { template, zoneOf };
+}
 function planStructure(profile, adjust) {
   const adj = adjust || {}; const p = profile || {}; const s = p.spec || {}; const gear = p.gear || []; const gym = gear.includes('salle'); const bodyOnly = !gym && (gear.length === 0 || gear.every(g => g === 'corps' || g === 'cardio'));
   const goal = s.goalMain || ({ force: 'force', masse: 'masse', perte: 'perte', seche: 'perte', sante: 'sante', perf: 'perf', tractions: 'corps', puissance: 'perf', endurance: 'perf', cardio: 'perte', fessiers: 'masse', silhouette: 'masse', bras: 'masse', jambes: 'force' }[(p.goals || [])[0]] || 'masse');
-  let days = (Array.isArray(s.daysList) && s.daysList.length) ? s.daysList.slice().sort((a, b) => a - b) : [[0, 2], [0, 2, 4], [0, 2, 4, 5], [0, 1, 3, 4, 5], [0, 1, 2, 3, 4, 5]][Math.max(2, Math.min(6, Number(p.days) || 3)) - 2];
+  const nWant = s.composer && s.composer.seances ? Math.max(2, Math.min(6, Number(s.composer.seances))) : (Number(p.days) || 3);
+  let days = (Array.isArray(s.daysList) && s.daysList.length === nWant) ? s.daysList.slice().sort((a, b) => a - b) : [[0, 2], [0, 2, 4], [0, 2, 4, 5], [0, 1, 3, 4, 5], [0, 1, 2, 3, 4, 5]][Math.max(2, Math.min(6, nWant)) - 2];
   if (adj.days && adj.days >= 2 && adj.days < days.length) { const drop = adj.dropDays || []; days = days.filter(d => !drop.includes(d)); while (days.length > adj.days) days.pop(); } // assiduité insuffisante : un jour de moins, en retirant d'abord le jour le plus manqué
   const n = days.length; const minutes = Number(p.minutes) || 60; const level = adj.level || p.level || 'intermediaire';
   const caps = LEVEL_CAPS[level] || LEVEL_CAPS.intermediaire;
@@ -585,7 +624,9 @@ function planStructure(profile, adjust) {
   const LOWER_SETS = [['Bas du corps A', ['squat', 'hinge', 'kneeflex', 'calf', 'core']], ['Bas du corps B', ['hinge', 'lunge', 'kneeext', 'calf', 'core']], ['Bas du corps C', ['squat', 'lunge', 'kneeflex', 'hinge', 'core']]];
   const UPPER_SETS = [['Haut du corps A', ['hpush', 'vpull', 'vpush', 'hpull', 'biceps', 'triceps']], ['Haut du corps B', ['vpull', 'hpush', 'hpull', 'latdelt', 'reardelt', 'triceps', 'biceps']], ['Haut du corps C', ['hpush', 'hpull', 'vpush', 'vpull', 'reardelt', 'biceps']]];
   let template = SPLITS[Math.max(2, Math.min(6, n))];
-  if (s.split && Number.isInteger(s.split.lower) && Number.isInteger(s.split.upper) && s.split.lower + s.split.upper === n && n >= 2) {
+  const COMP = composerTemplate(s.composer, n);
+  if (COMP) template = COMP.template;
+  else if (s.split && Number.isInteger(s.split.lower) && Number.isInteger(s.split.upper) && s.split.lower + s.split.upper === n && n >= 2) {
     const L = [], U = []; for (let k = 0; k < s.split.lower; k++) L.push(LOWER_SETS[k % 3].slice()); for (let k = 0; k < s.split.upper; k++) U.push(UPPER_SETS[k % 3].slice());
     template = []; let li = 0, ui = 0; for (let k = 0; k < n; k++) { const pickLower = (li < L.length) && (ui >= U.length || li * U.length <= ui * L.length); template.push(pickLower ? L[li++] : U[ui++]); }
     const cnt = {}; template = template.map(([nm, pats]) => { const base = nm.replace(/ [ABC]$/, ''); cnt[base] = (cnt[base] || 0) + 1; const tot = base.startsWith('Bas') ? s.split.lower : s.split.upper; return [tot > 1 ? base + ' ' + 'ABCDEF'[cnt[base] - 1] : base, pats]; });
@@ -621,7 +662,7 @@ function planStructure(profile, adjust) {
     // jamais moins de 4 emplacements : on complète avec des schémas sûrs non exclus
     for (const extra of ['core', 'kneeflex', 'hinge', 'hpull', 'calf', 'carry', 'reardelt']) { if (list.length >= 4) break; if (!list.includes(extra) && !banned.has(extra)) list.push(extra); }
     // séance remplie au niveau de l'athlète et à son temps : un confirmé à 75 min ne fait pas 5 exercices
-    { const target = Math.min(maxEx, ({ debutant: 5, intermediaire: 6, confirme: 7, avance: 8 })[level] || 6);
+    { const target = COMP ? Math.min(maxEx, Math.max(4, Math.min(8, Number(s.composer.exercices) || 6))) : Math.min(maxEx, ({ debutant: 5, intermediaire: 6, confirme: 7, avance: 8 })[level] || 6);
       const upperOnly = pats.some(x => UPPER_PAT.has(x)) && !pats.some(x => LOWER_PAT.has(x));
       const fill = lowerOnly ? ['lunge', 'kneeext', 'kneeflex', 'calf', 'hinge', 'carry', 'core'] : upperOnly ? (goalPull ? ['vpull', 'hpull', 'latdelt', 'biceps', 'triceps', 'reardelt', 'core'] : ['hpull', 'latdelt', 'biceps', 'triceps', 'reardelt', 'vpull', 'core']) : ['vpull', 'lunge', 'latdelt', 'biceps', 'triceps', 'core', 'carry'];
       fill.push('mobility', 'core'); // en dernier recours (zones à ménager, poids du corps) : mobilité et un second gainage
@@ -629,7 +670,8 @@ function planStructure(profile, adjust) {
       for (const extra of fill) { if (list.length >= target) break; if (banned.has(extra)) continue; const c = list.filter(x => x === extra).length; if (c === 0 || (c === 1 && dup.has(extra) && (extra !== 'vpull' || goalPull))) { const k = list.indexOf('core'); if (s.coreEnd && k >= 0 && extra !== 'core') list.splice(k, 0, extra); else if (extra === 'cond') list.push(extra); else { const kc = list.indexOf('cond'); list.splice(kc >= 0 ? kc : list.length, 0, extra); } } }
     }
     let upperIdx = -1; if (goalPull && !lowerOnly) { upperIdx = upperCount++; }
-    const slots = list.map((pt, k) => { const kk = list.slice(0, k).filter(x => !DISC.has(x)).length; const role = DISC.has(pt) ? 'acc' : kk === 0 ? 'main' : kk === 1 ? 'second' : 'acc'; const d = dose(goal, role, level);
+    const slots = list.map((pt, k) => { const kk = list.slice(0, k).filter(x => !DISC.has(x)).length; const role = DISC.has(pt) ? 'acc' : kk === 0 ? 'main' : kk === 1 ? 'second' : 'acc'; const cz = COMP && COMP.zoneOf[i] && COMP.zoneOf[i][pt]; const d = dose(cz ? (QUAL_GOAL[cz.q] || goal) : goal, role, level);
+      if (cz) { d.zone = cz.zone; d.quality = cz.q; d.muscles = ZONE_MUSCLES[cz.zone] || []; if (cz.q === 'endurance') { d.reps = role === 'main' ? '12-15' : '15-20'; d.restSec = Math.min(d.restSec, 75); } if (cz.q === 'seche') { d.restSec = Math.min(d.restSec, 75); } if (cz.q === 'puissance') { d.reps = '3-5'; d.rir = [3, 3, 2, 4]; d.tempo = '1-0-X-0'; d.rule = 'Puissance : charge modérée, vitesse maximale en montée, arrêt dès que la vitesse baisse.'; } }
       if (DISC.has(pt)) { const D = { balance: [4, '6-10', 90, 'frais, en ouverture : l\'équilibre s\'apprend sans fatigue, par tentatives courtes et nombreuses'], skill: [4, '3-6', 120, 'figure : tenues ou répétitions courtes, loin de l\'échec, la qualité de position avant la durée'], flex: [2, '6-8', 30, 'souplesse : tenue longue, respiration lente, intensité 6/10, on gagne par le relâchement'] }[pt]; d.sets = D[0]; d.reps = D[1]; d.restSec = D[2]; d.tempo = ''; d.rir = pt === 'flex' ? [3, 3, 3, 4] : [2, 2, 2, 3]; d.rule = D[3]; }
       let pullMode = null; if (goalPull && pt === 'vpull' && upperIdx >= 0) { const firstPull = list.indexOf('vpull') === k; const nUp = template.filter(([, pp]) => !(pp.some(x => LOWER_PAT.has(x)) && !pp.some(x => UPPER_PAT.has(x)))).length; const ROT = pullMax >= 15 && nUp >= 3 ? ['heavy', 'volume', 'density'] : ['heavy', 'volume']; const m0 = ROT[upperIdx % ROT.length]; pullMode = firstPull ? m0 : (m0 === 'heavy' ? 'volume' : m0 === 'density' ? 'volume' : 'heavy');
       if (pullMode === 'density') { d.sets = 8; d.reps = String(Math.max(4, Math.round(pullMax * 0.3))); d.restSec = 60; d.rir = [3, 3, 2, 4]; d.tempo = '1-0-X-0'; d.rule = `Densité : une série chaque minute (EMOM), ${Math.max(4, Math.round(pullMax * 0.3))} répétitions nettes, 8 minutes. +1 minute par semaine, jamais à l'échec : c'est le volume total qui fait monter le max.`; }
@@ -638,6 +680,8 @@ function planStructure(profile, adjust) {
           if (pullMax >= 8) { d.reps = `${Math.max(5, Math.round(pullMax * 0.4))}-${Math.max(8, Math.round(pullMax * 0.6))}`; d.sets = pullMax >= 20 ? 4 : d.sets; } } }
       const ISO = new Set(['latdelt', 'reardelt', 'calf', 'biceps', 'triceps', 'kneeext', 'kneeflex']); const adv = level === 'confirme' || level === 'avance';
       if (role === 'acc' && !DISC.has(pt) && !pullMode && goal !== 'sante') { if (ISO.has(pt)) { d.reps = pt === 'calf' ? '12-20' : '12-15'; d.restSec = 60; } else if (['hpush', 'vpush', 'hpull', 'vpull', 'squat', 'hinge', 'lunge'].includes(pt)) { d.reps = '8-12'; d.restSec = 90; } } // accessoires : composés en 8-12, isolations en 12-15, pas une séance entière en 3 × 10-15
+      if (cz && cz.q === 'endurance') { d.reps = role === 'main' ? '12-15' : '15-20'; d.restSec = Math.min(d.restSec, 75); }
+      if (cz && cz.q === 'force' && role === 'acc' && !ISO.has(pt)) { d.reps = '5-8'; d.restSec = Math.max(d.restSec, 120); }
       // techniques d'intensification (confirmé, avancé ; intermédiaire sur les isolations) : actives dès la semaine 2, jamais en décharge
       if ((adv || level === 'intermediaire') && !DISC.has(pt) && pt !== 'core' && pt !== 'cond' && pt !== 'carry') {
         const heavyGoal = ['force', 'perf', 'corps'].includes(goal);
@@ -650,6 +694,7 @@ function planStructure(profile, adjust) {
         else if (role === 'acc') { if (pt === 'calf') t = 'Pause 2 s en bas, étiré, 1 s de contraction en haut : aucun rebond.'; else if (pt === 'kneeext') t = 'Reps 1 et demi : amplitude complète + demi-rep basse = 1 répétition.'; else if (pt === 'lunge') t = 'Tempo 3-1-1-0 : 3 s de descente, 1 s en bas, montée franche.'; else if (ISO.has(pt) || pt === 'hpush' && adv) t = 'Dernière série : drop set, −30 % de charge sans repos, jusqu\'à RIR 0.'; else if (adv && ['hpull', 'vpush', 'squat', 'hinge'].includes(pt)) t = 'Dernière série : rest-pause. À RIR 0, 15 s de repos, puis 3 à 5 répétitions de plus.'; }
         if (t) d.tech = { text: t, from: adv ? 2 : 3 };
       }
+      if (COMP) { /* le Composer fixe les séries par muscle et par semaine : pas de second objectif qui réécrit la dose */ }
       if (age >= 50) { d.rir = d.rir.map(r => Math.max(r, 2)); d.restSec = Math.round(d.restSec * 1.15); } if (second === 'endurance' && role !== 'main') { d.reps = role === 'second' ? '12-15' : '15-20'; d.restSec = Math.min(d.restSec, 60); } if (adj.volume && adj.volume !== 1) d.sets = Math.max(2, Math.round(d.sets * adj.volume)); if (adj.rir) d.rir = d.rir.map((r, i) => i === d.rir.length - 1 ? r : Math.min(4, Math.max(0, r + adj.rir))); return Object.assign({ pattern: pt, role, star: kk < 2 && !DISC.has(pt), soft: soft.has(pt), pullMode }, d); });
     // borne de volume par niveau
     let total = slots.reduce((a, x) => a + x.sets, 0); while (total > caps.setsPerSession) { const pool = slots.filter(x => x.pullMode !== 'density'); const big = pool.reduce((m, x) => x.sets > m.sets ? x : m, pool[0]); if (!big || big.sets <= 2) break; big.sets--; total--; }
